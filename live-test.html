@@ -110,20 +110,25 @@ const ago=t=>{if(!t)return '';const m=Math.round((Date.now()-t)/60e3);return m<1
 const hm=t=>t?new Date(t).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Africa/Lagos'}):'';
 function kwHits(h){const n=norm(h),out=[];for(const b of KW){for(const [lg,ws] of Object.entries(b.words)){for(const w of ws){const nw=norm(w);if(new RegExp('(^|[^a-z0-9])'+nw.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'([^a-z0-9]|$)').test(n)){out.push({type:b.type,bot:BOTNAME[b.type]||b.bot,w,lg});break}}}}const seen=new Set();return out.filter(x=>{const k=x.type;if(seen.has(k))return false;seen.add(k);return true})}
 function enrich(i){i.e=ELEC.test(i.h);i.k=kwHits(i.h);i.p=PARTIES.filter(([,r])=>r.test(i.h)).map(([n])=>n);i.s=STL.filter(s=>new RegExp('\\b'+s+'\\b').test(i.h)).map(s=>s==='Abuja'?'FCT':s);i.lg=OUTLANG(i.o);i.id=(i.l||'').slice(-80);return i}
-async function viaJson(u){const r=await fetch('https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent(u));if(!r.ok)throw 0;const j=await r.json();if(j.status!=='ok')throw 0;
+const tfetch=(u,ms=20000)=>{const c=new AbortController();const t=setTimeout(()=>c.abort(),ms);return fetch(u,{signal:c.signal}).finally(()=>clearTimeout(t))};
+async function viaJson(u){const r=await tfetch('https://api.rss2json.com/v1/api.json?rss_url='+encodeURIComponent(u));if(!r.ok)throw 0;const j=await r.json();if(j.status!=='ok')throw 0;
  return j.items.map(i=>({h:strip(i.title),l:okLink(i.link),t:Date.parse((i.pubDate||'').replace(' ','T')+(/(Z|[+-]\d\d:?\d\d)$/.test(i.pubDate||'')?'':'Z'))||null}))}
-async function viaXml(u){const r=await fetch('https://api.allorigins.win/raw?url='+encodeURIComponent(u));if(!r.ok)throw 0;const x=new DOMParser().parseFromString(await r.text(),'text/xml');
+async function viaXml(u){const r=await tfetch('https://api.allorigins.win/raw?url='+encodeURIComponent(u));if(!r.ok)throw 0;const x=new DOMParser().parseFromString(await r.text(),'text/xml');
  const its=[...x.querySelectorAll('item,entry')];if(!its.length)throw 0;
  return its.slice(0,20).map(i=>{const g=n=>{const e=i.getElementsByTagName(n)[0];return e?(e.getAttribute('href')||e.textContent):''};return {h:strip(g('title')),l:okLink(g('link').trim()),t:Date.parse(g('pubDate')||g('dc:date')||g('updated')||g('published'))||null}})}
+const CK='nbc-live-test-cache-v2';const cache=JSON.parse(localStorage.getItem(CK)||'{}');
 async function load(){if(busy)return;busy=true;const names=Object.keys(FEEDS);names.forEach(n=>st[n]=null);render();
  try{const r=await fetch('feeds.json?'+Date.now(),{cache:'no-store'});if(r.ok){const j=await r.json(),t=Date.parse(j.at);if(t&&Date.now()-t<3*3600e3&&j.items&&j.items.length){
   items=j.items.filter(i=>i.h&&okLink(i.l)&&FEEDS[i.o]).map(i=>enrich({o:i.o,h:i.h,l:i.l,t:i.t?Date.parse(i.t):null}));
   names.forEach(n=>{const mine=items.filter(i=>i.o===n);st[n]=mine.length?{ok:1,n:mine.length,last:mine[0].t}:{ok:0}});at=t;src='saved feed job';busy=false;render();return}}}catch(e){}
- src='live in this browser';const out=[];let k=0;
- const w=async()=>{while(k<names.length){const n=names[k++];let got=null;for(const f of [viaJson,viaXml]){try{got=await f(FEEDS[n]);if(got&&got.length)break}catch(e){got=null}}
-  if(got&&got.length){const its=got.filter(i=>i.h&&i.l).slice(0,15).map(i=>enrich({...i,o:n}));st[n]={ok:1,n:its.length,last:its[0]&&its[0].t};out.push(...its)}else st[n]={ok:0};
-  items=out.slice().sort((a,b)=>(b.t||0)-(a.t||0));render()}};
- await Promise.all(Array.from({length:6},w));busy=false;at=Date.now();render()}
+ src='live in this browser';const out=[];
+ const take=(n,got)=>{const its=got.filter(i=>i.h&&i.l).slice(0,15).map(i=>enrich({...i,o:n}));st[n]={ok:1,n:its.length,last:its[0]&&its[0].t};out.push(...its);items=out.slice().sort((a,b)=>(b.t||0)-(a.t||0));render()};
+ const fresh=names.filter(n=>{const c=cache[n];if(c&&Date.now()-c.at<10*60e3&&c.its.length){take(n,c.its);return false}return true});
+ const pass=async(list,order)=>{let k=0,fail=[];const w=async()=>{while(k<list.length){const n=list[k++];let got=null;for(const f of order){try{got=await f(FEEDS[n]);if(got&&got.length)break}catch(e){got=null}}
+  if(got&&got.length){cache[n]={at:Date.now(),its:got.slice(0,15)};take(n,got)}else{fail.push(n);st[n]={ok:0};render()}}};await Promise.all(Array.from({length:3},w));return fail};
+ let fail=await pass(fresh,[viaXml,viaJson]);if(fail.length){fail.forEach(n=>st[n]=null);render();fail=await pass(fail,[viaXml,viaJson])}
+ try{localStorage.setItem(CK,JSON.stringify(cache))}catch(e){}
+ busy=false;at=Date.now();render()}
 const count=(arr,f)=>{const m={};arr.forEach(i=>[].concat(f(i)).forEach(x=>{if(x)m[x]=(m[x]||0)+1}));return Object.entries(m).sort((a,b)=>b[1]-a[1])};
 const bars=(el,rows,n=10)=>{const mx=Math.max(1,...rows.map(r=>r[1]));$(el).innerHTML=rows.slice(0,n).map(([l,v])=>`<div class="b"><span title="${esc(l)}">${esc(l)}</span><i style="width:${Math.max(2,v/mx*100)}%"></i><b>${v}</b></div>`).join('')||'<p class="note">Nothing yet.</p>'};
 function cols(el,buckets,label){const mx=Math.max(1,...buckets);$(el).innerHTML=buckets.map((v,i)=>`<div style="height:${v/mx*100}%" data-t="${esc(label(i))}: ${v}"></div>`).join('')}
